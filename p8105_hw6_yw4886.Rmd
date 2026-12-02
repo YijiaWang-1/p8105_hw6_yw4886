@@ -3,7 +3,6 @@ title: "P8105 Homework 6"
 author: "Yijia Wang"
 output: github_document
 ---
-
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(
   echo    = TRUE,
@@ -26,17 +25,17 @@ set.seed(1)
 ## Load and clean the data
 
 The data are stored locally in `data/homicide-data.csv` and read using a
-relative path. Cleaning steps: construct `city_state`, create binary
-`resolved`, coerce `victim_age` to numeric (non-numeric entries such as
-`"Unknown"` become `NA` and are dropped), drop the four cities excluded in
-the prompt, keep only White or Black victims, drop `Unknown` victim sex, and
-set **Female** as the reference level of `victim_sex` so the Male-vs-Female
-contrast is reported by default.
+relative path. Cleaning steps: construct `city_state` (with the state in
+uppercase to fix entries like `wI`), create the binary `resolved` variable,
+coerce `victim_age` to numeric (non-numeric entries such as `"Unknown"`
+become `NA` and are dropped), drop the four cities excluded in the prompt,
+keep only White or Black victims, drop `Unknown` victim sex, and set
+**Female** as the reference level of `victim_sex`.
 
 ```{r p1-load}
 homicide_df = read_csv("data/homicide-data.csv") |>
   mutate(
-    city_state = paste(city, state, sep = ", "),
+    city_state = paste(city, str_to_upper(state), sep = ", "),
     resolved   = as.numeric(disposition == "Closed by arrest"),
     victim_age = as.numeric(victim_age)
   ) |>
@@ -126,9 +125,7 @@ city_results |>
                caption = "Adjusted OR (Male vs Female) for solving homicides, by city")
 ```
 
-The pipeline successfully fit a model for every city
-(`r nrow(city_results)` cities total). Among them,
-**`r sum(city_results$OR < 1)`** have a point estimate below 1.
+The pipeline fit a model for every city (`r nrow(city_results)` cities).
 
 ## Plot: estimated ORs and CIs by city
 
@@ -150,19 +147,27 @@ city_results |>
   theme_minimal(base_size = 10)
 ```
 
-**Comment.** Out of `r nrow(city_results)` cities,
-**`r sum(city_results$OR < 1)`** have an estimated OR below 1, meaning the
-odds of resolution are lower for male victims than for female victims in most
-cities. The smallest point estimate is
-`r round(min(city_results$OR), 3)` (`r city_results$city_state[which.min(city_results$OR)]`)
-and the largest is
-`r round(max(city_results$OR), 3)` (`r city_results$city_state[which.max(city_results$OR)]`).
-A number of cities — including
-`r paste(city_results$city_state[city_results$OR_low <= 1 & city_results$OR_high >= 1], collapse = ", ")`
-— have 95% CIs that cross OR = 1, so the male–female difference is not
-statistically distinguishable at the 5% level for those cities. Very wide
-CIs reflect a combination of small sample size and relatively few resolved
-events in those cities, rather than sample size alone.
+```{r p1-summary-values, include = FALSE}
+n_below1   = sum(city_results$OR < 1)
+n_ci_1     = sum(city_results$OR_low <= 1 & city_results$OR_high >= 1)
+city_min   = city_results$city_state[which.min(city_results$OR)]
+or_min     = min(city_results$OR)
+city_max   = city_results$city_state[which.max(city_results$OR)]
+or_max     = max(city_results$OR)
+```
+
+**Comment.** Out of `r nrow(city_results)` cities, `r n_below1` have an
+estimated OR below 1, meaning the odds of resolution are lower for male
+victims than for female victims in most cities. The smallest point estimate
+is `r round(or_min, 3)` (`r city_min`) and the largest is
+`r round(or_max, 3)` (`r city_max`). `r n_ci_1` cities have 95% CIs that
+cross OR = 1, so the male–female difference is not statistically
+distinguishable at the 5% level for those cities. For example, New York, NY
+shows a strong male–female gap (OR < 1, CI entirely below 1), Birmingham, AL
+has a CI that crosses 1 despite a point estimate below 1, and Albuquerque, NM
+has the largest point estimate (OR > 1) with a very wide CI. The wide CIs
+`may reflect` a combination of small samples and relatively few resolved
+events in some cities, rather than sample size alone.
 
 ---
 
@@ -170,9 +175,8 @@ events in those cities, rather than sample size alone.
 
 ## Load data
 
-The `weather_df` object in `p8105.datasets` contains three stations
-(`CentralPark_NY`, `Molokai_HI`, `Waterhole_WA`). The prompt asks for
-**Central Park**; filter accordingly before fitting anything.
+The `weather_df` object contains three stations. The prompt asks for
+**Central Park**, so we filter to `CentralPark_NY` before fitting anything.
 
 ```{r p2-load}
 data("weather_df")
@@ -192,7 +196,7 @@ nrow(weather_clean)
 ## 5000 bootstrap replications
 
 We fit `lm(tmax ~ tmin + prcp)` on each of 5000 bootstrap samples and record
-two summaries: **R²** and **β₁ / β₂** (the ratio of the `tmin` and `prcp`
+**R-squared** and **beta1 / beta2** (the ratio of the `tmin` and `prcp`
 coefficients).
 
 ```{r p2-bootstrap}
@@ -228,71 +232,121 @@ sum(!is.finite(boot_beta$beta_ratio))
 
 summary(boot_r2$r.squared)
 summary(boot_beta$beta_ratio)
+quantile(boot_beta$beta_ratio, probs = c(0.025, 0.5, 0.975))
 ```
 
-Both data frames have 5000 rows, and there are
-`r sum(!is.finite(boot_beta$beta_ratio))` non-finite ratio values
-(consistent with `prcp` coefficients estimated at, or extremely close to,
-zero for some resamples).
+Both data frames have 5000 rows. All 5000 ratios are finite — this only
+means that no `prcp` coefficient was exactly zero, not that no `prcp`
+coefficient was close to zero. The summary below is informative here: the
+median and middle 50% of the ratios live on the order of hundreds, but the
+minimum and maximum are on the order of millions, which is the fingerprint
+of a near-zero denominator in some resamples.
+
+```{r p2-beta-summary-tbl}
+boot_beta |>
+  summarize(
+    minimum     = min(beta_ratio),
+    q25         = quantile(beta_ratio, 0.25),
+    median      = median(beta_ratio),
+    mean        = mean(beta_ratio),
+    q75         = quantile(beta_ratio, 0.75),
+    maximum     = max(beta_ratio),
+    n_nonfinite = sum(!is.finite(beta_ratio))
+  ) |>
+  knitr::kable(digits = 2,
+               caption = "Summary of bootstrap estimates of beta1 / beta2")
+```
 
 ## Distributions of the bootstrap estimates
 
+### R-squared — well behaved
+
 ```{r p2-r2-plot, fig.cap = "Bootstrap distribution of R-squared based on 5000 resamples of the Central Park weather data."}
 ggplot(boot_r2, aes(x = r.squared)) +
-  geom_density(fill = "darkorange", alpha = 0.6, n = 65536) +
-  coord_cartesian(
-    xlim = quantile(
-      boot_beta$beta_ratio,
-      c(0.025, 0.975)
-    )
-  ) +
+  geom_density(fill = "steelblue", alpha = 0.6) +
   labs(
-    title = "Bootstrap distribution of coefficient ratio",
-    subtitle = "Zoomed to the central 95% of bootstrap estimates",
-    x = expression(hat(beta)[1] / hat(beta)[2]),
-    y = "Density"
+    title = "Bootstrap distribution of R-squared",
+    x     = expression(R^2),
+    y     = "Density"
   ) +
   theme_minimal()
 ```
 
-```{r p2-beta-plot, fig.cap = "Bootstrap distribution of the ratio of the tmin and prcp coefficients."}
-ggplot(boot_beta |> filter(is.finite(beta_ratio)),
-       aes(x = beta_ratio)) +
-  geom_density(fill = "darkorange", alpha = 0.6) +
+### beta1 / beta2 — full range (shows the heavy tails)
+
+```{r p2-beta-plot-full, fig.cap = "Bootstrap distribution of the ratio of the tmin and prcp coefficients, full range. A few extreme ratios stretch the x-axis and compress the bulk of the distribution into a narrow vertical band."}
+ggplot(boot_beta, aes(x = beta_ratio)) +
+  geom_density(fill = "darkorange", alpha = 0.6, n = 65536) +
   labs(
-    title = "Bootstrap distribution of coefficient ratio",
-    subtitle = "Zoomed to the central 95% of bootstrap estimates",
-    x = expression(hat(beta)[1] / hat(beta)[2]),
-    y = "Density"
-  )
+    title    = "Bootstrap distribution of the coefficient ratio (full range)",
+    subtitle = "Heavy tails from near-zero prcp coefficients compress the bulk",
+    x        = expression(hat(beta)[1] / hat(beta)[2]),
+    y        = "Density"
+  ) +
+  theme_minimal()
 ```
 
-**Interpretation.** The bootstrap distribution of R² is concentrated in a
-narrow band and is close to symmetric, which suggests the linear model
-explains a stable, large share of the variation in `tmax`. In contrast, the
-distribution of β₁ / β₂ is visibly more dispersed and is dominated by the
-behaviour of the `prcp` coefficient: since `prcp` is on a much smaller scale
-than `tmin`, its coefficient can be near zero in some bootstrap samples, and
-division by a near-zero denominator produces a heavy, asymmetric distribution
-of ratios. The two summaries therefore reflect very different sources of
-uncertainty — R² is well-behaved, whereas β₁ / β₂ is a sensitive, poorly
-identified quantity.
+### beta1 / beta2 — zoomed to the middle 95%
+
+The full-range plot is dominated by a few extreme ratios. To see the shape
+of the bulk of the distribution, we redraw with the x-axis restricted to the
+central 95% of the bootstrap estimates. **`coord_cartesian()` is used
+deliberately** so that the density is still estimated from all 5000 values;
+the axis limits only affect what is drawn.
+
+```{r p2-beta-plot, fig.cap = "Bootstrap distribution of the ratio of the tmin and prcp coefficients, zoomed to the central 95% of estimates. The density is estimated from all 5000 bootstrap samples; only the x-axis is restricted."}
+beta_limits = quantile(boot_beta$beta_ratio, probs = c(0.025, 0.975))
+
+ggplot(boot_beta, aes(x = beta_ratio)) +
+  geom_density(fill = "darkorange", alpha = 0.6, n = 65536) +
+  coord_cartesian(xlim = beta_limits) +
+  labs(
+    title    = "Bootstrap distribution of the coefficient ratio",
+    subtitle = "Zoomed to the central 95% of bootstrap estimates",
+    x        = expression(hat(beta)[1] / hat(beta)[2]),
+    y        = "Density"
+  ) +
+  theme_minimal()
+```
+
+**Interpretation.** The bootstrap distribution of R-squared is unimodal,
+roughly symmetric and concentrated in a narrow band, indicating that the
+linear model explains a stable, large share of the variation in `tmax`. The
+distribution of beta1 / beta2 is a very different object. Its median is on
+the order of `r round(median(boot_beta$beta_ratio), 1)` and its middle 50%
+lies between `r round(quantile(boot_beta$beta_ratio, 0.25), 1)` and
+`r round(quantile(boot_beta$beta_ratio, 0.75), 1)`, but the observed minimum
+and maximum reach `r format(min(boot_beta$beta_ratio), big.mark = ",")` and
+`r format(max(boot_beta$beta_ratio), big.mark = ",")`. This is the hallmark
+of a near-zero denominator: in some bootstrap samples the estimated `prcp`
+coefficient is small enough that dividing by it produces a very large (in
+absolute value) ratio. Because the sign of the `prcp` coefficient is not
+fixed across resamples, the distribution spans both positive and negative
+values with very heavy tails. R-squared is a well-behaved, well-identified
+summary; beta1 / beta2 is a sensitive, poorly identified one.
 
 ## 95% confidence intervals
 
 ```{r p2-cis}
-r2_ci    = quantile(boot_r2$r.squared,                          probs = c(0.025, 0.975), na.rm = TRUE)
-ratio_ci = quantile(boot_beta$beta_ratio[is.finite(boot_beta$beta_ratio)],
-                                                                 probs = c(0.025, 0.975), na.rm = TRUE)
+r2_ci    = quantile(boot_r2$r.squared,   probs = c(0.025, 0.975), na.rm = TRUE)
+ratio_ci = quantile(boot_beta$beta_ratio, probs = c(0.025, 0.975), na.rm = TRUE)
 
 tibble(
-  quantity   = c("R\u00b2", "\u03b2\u2081 / \u03b2\u2082"),
+  quantity   = c("R-squared", "beta1 / beta2"),
   lower_2.5  = c(r2_ci[1],    ratio_ci[1]),
   upper_97.5 = c(r2_ci[2],    ratio_ci[2])
 ) |>
   knitr::kable(digits = 4,
                caption = "95% bootstrap percentile confidence intervals")
 ```
+
+The R-squared interval is narrow and consistent with a stable summary. The
+coefficient-ratio interval is extremely wide and contains both positive and
+negative values, reflecting the fact that a ratio whose denominator may be
+near zero is hard to pin down. A percentile bootstrap CI is the interval the
+problem asks for; with a potentially near-zero denominator, its coverage
+properties are not guaranteed, so the interval should be read as a summary of
+the bootstrap variability rather than as a sharply calibrated interval.
 
 ---
 
@@ -301,13 +355,14 @@ tibble(
 ## Load and clean the data
 
 The data are stored locally in `data/birthweight.csv` and read using a
-relative path. First check for missingness, then convert categorical
-variables to labelled factors.
+relative path. We check for missingness before any conversion, convert
+categorical variables to labelled factors, and then verify that the
+conversion introduced no new missing values.
 
 ```{r p3-load}
 bw_raw = read_csv("data/birthweight.csv")
 
-# Missing-data check (before any drop_na())
+# Missing-data check before transformation
 colSums(is.na(bw_raw))
 sum(is.na(bw_raw))
 
@@ -325,13 +380,14 @@ bw_df = bw_raw |>
                      labels = c("Absent", "Present"))
   )
 
-# No rows are dropped because there are no missing values
+# Same number of rows, and factor conversion produced no new NAs
 nrow(bw_raw) == nrow(bw_df)
+sum(is.na(bw_df))
 ```
 
-The dataset has `r nrow(bw_raw)` observations and
-`r sum(is.na(bw_raw))` missing values across all variables, so `drop_na()`
-is not needed here — only the factor relabelling is applied.
+The raw dataset has `r nrow(bw_raw)` observations and
+`r sum(is.na(bw_raw))` missing values, and factor conversion introduced
+`r sum(is.na(bw_df))` additional missing values. No rows are dropped.
 
 ## Proposed model
 
@@ -339,7 +395,7 @@ Based on biological reasoning, birth weight depends on fetal growth
 (head circumference `bhead`, length `blength`), gestational age (`gaweeks`),
 and maternal factors. `babysex` is included because male and female infants
 differ in mean birth weight, and `momage` is included because maternal age
-has been associated with fetal growth outcomes. The full specification is:
+has been associated with fetal growth. The specification is:
 
 ```{r p3-model}
 main_model = lm(
@@ -371,15 +427,15 @@ bw_df |>
   theme_minimal()
 ```
 
-**Comment.** The residual cloud is centred on zero with no obvious curved
+**Comment.** The residual cloud is centred on zero with no strong curved
 trend, which is consistent with the main-effects specification capturing the
-dominant associations. However, the plot is not without problems: there is at
-least one very large positive residual (around 2,500 g), the smallest fitted
-values are implausibly low (below zero for some observations), and residual
-variance differs somewhat across the range of fitted values. These features
-indicate limits of the linear specification and outliers in the outcome that
-are not explained by the covariates. We do not remove them, but we do not
-claim the model satisfies every classical linear-model assumption either.
+dominant associations. The plot is not without problems, though: at least
+one very large positive residual (around 2,500 g) is present, the smallest
+fitted values are implausibly low (some below zero), and residual variance
+differs somewhat across the range of fitted values. These features indicate
+limits of the linear specification and outliers in the outcome that are not
+explained by the covariates. We do not remove them, and we do not claim the
+model satisfies every classical linear-model assumption.
 
 ## Cross-validated comparison with two alternative models
 
@@ -414,7 +470,11 @@ cv_df |>
     values_to    = "rmse",
     names_prefix = "rmse_"
   ) |>
-  mutate(model = fct_inorder(model)) |>
+  mutate(model = factor(
+    model,
+    levels = c("main", "len_ga", "inter"),
+    labels = c("Proposed", "Length + gestational age", "Three-way interaction")
+  )) |>
   ggplot(aes(x = model, y = rmse, fill = model)) +
   geom_violin(alpha = 0.7, trim = FALSE) +
   labs(
@@ -435,22 +495,16 @@ cv_summary = cv_df |>
     values_to    = "rmse",
     names_prefix = "rmse_"
   ) |>
+  mutate(model = factor(
+    model,
+    levels = c("main", "len_ga", "inter"),
+    labels = c("Proposed", "Length + gestational age", "Three-way interaction")
+  )) |>
   group_by(model) |>
   summarize(
-    mean_rmse   = mean(rmse),
-    median_rmse = median(rmse),
-    sd_rmse     = sd(rmse)
-  ) |>
-  mutate(model = case_when(
-    model == "main"   ~ "Proposed model",
-    model == "len_ga" ~ "Length + gestational age",
-    model == "inter"  ~ "Three-way interaction"
-  )) |>
-  rename(
-    Model        = model,
-    `Mean RMSE`  = mean_rmse,
-    `Median RMSE`= median_rmse,
-    `SD`         = sd_rmse
+    `Mean RMSE`   = mean(rmse),
+    `Median RMSE` = median(rmse),
+    `SD`          = sd(rmse)
   )
 
 cv_summary |>
@@ -458,12 +512,22 @@ cv_summary |>
                caption = "Cross-validated RMSE summary for the three models")
 ```
 
-**Conclusion.** The `blength + gaweeks` model produces the largest
-cross-validated RMSE, indicating that those two predictors alone are too
-coarse. The `bhead * blength * babysex` model has a different structural form
-— fewer main effects but many interaction terms — and its cross-validated
-RMSE is clearly higher than the proposed model. The proposed main-effects
-model has the lowest mean and median CV RMSE, and its RMSE distribution is
-also tighter across the 100 splits. The improvement over the interaction
-model is therefore reflected directly in the prediction-error comparison,
-which is the criterion this problem asks us to use.
+```{r p3-cv-conclusions, include = FALSE}
+rmse_main_mean  = cv_summary$`Mean RMSE`[cv_summary$model == "Proposed"]
+rmse_len_mean   = cv_summary$`Mean RMSE`[cv_summary$model == "Length + gestational age"]
+rmse_inter_mean = cv_summary$`Mean RMSE`[cv_summary$model == "Three-way interaction"]
+pct_vs_simple   = 100 * (rmse_len_mean   - rmse_main_mean) / rmse_len_mean
+pct_vs_inter    = 100 * (rmse_inter_mean - rmse_main_mean) / rmse_inter_mean
+```
+
+**Conclusion.** The `blength + gaweeks` model has the largest mean
+cross-validated RMSE (`r round(rmse_len_mean, 2)` g). The
+`bhead * blength * babysex` interaction model sits in between
+(`r round(rmse_inter_mean, 2)` g). The proposed main-effects model has the
+lowest mean cross-validated RMSE (`r round(rmse_main_mean, 2)` g), with a
+tighter distribution of RMSE across the 100 splits. In terms of average
+test-set RMSE, the proposed model is about
+`r round(pct_vs_simple, 1)`% lower than the length-plus-gestational-age
+model and about `r round(pct_vs_inter, 1)`% lower than the three-way
+interaction model. The comparison is therefore driven by cross-validated
+prediction error, exactly as the problem requires.
