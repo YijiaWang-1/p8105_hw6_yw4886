@@ -239,11 +239,18 @@ zero for some resamples).
 
 ```{r p2-r2-plot, fig.cap = "Bootstrap distribution of R-squared based on 5000 resamples of the Central Park weather data."}
 ggplot(boot_r2, aes(x = r.squared)) +
-  geom_density(fill = "steelblue", alpha = 0.6) +
+  geom_density(fill = "darkorange", alpha = 0.6, n = 65536) +
+  coord_cartesian(
+    xlim = quantile(
+      boot_beta$beta_ratio,
+      c(0.025, 0.975)
+    )
+  ) +
   labs(
-    title = "Bootstrap distribution of R\u00b2",
-    x     = "R\u00b2",
-    y     = "Density"
+    title = "Bootstrap distribution of coefficient ratio",
+    subtitle = "Zoomed to the central 95% of bootstrap estimates",
+    x = expression(hat(beta)[1] / hat(beta)[2]),
+    y = "Density"
   ) +
   theme_minimal()
 ```
@@ -253,12 +260,11 @@ ggplot(boot_beta |> filter(is.finite(beta_ratio)),
        aes(x = beta_ratio)) +
   geom_density(fill = "darkorange", alpha = 0.6) +
   labs(
-    title = "Bootstrap distribution of \u03b2\u2081 / \u03b2\u2082",
-    subtitle = "Ratio of the tmin and prcp coefficients",
-    x     = "\u03b2\u2081 / \u03b2\u2082",
-    y     = "Density"
-  ) +
-  theme_minimal()
+    title = "Bootstrap distribution of coefficient ratio",
+    subtitle = "Zoomed to the central 95% of bootstrap estimates",
+    x = expression(hat(beta)[1] / hat(beta)[2]),
+    y = "Density"
+  )
 ```
 
 **Interpretation.** The bootstrap distribution of R² is concentrated in a
