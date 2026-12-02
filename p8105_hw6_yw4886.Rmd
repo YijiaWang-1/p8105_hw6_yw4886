@@ -13,7 +13,6 @@ knitr::opts_chunk$set(
 )
 
 library(tidyverse)
-library(broom)
 library(modelr)
 library(p8105.datasets)
 
@@ -79,7 +78,7 @@ baltimore_tidy = baltimore_fit |>
   )
 
 baltimore_tidy |>
-  select(term, log_OR = estimate, OR, OR_low, OR_high, p.value) |>
+  select(term, log_OR = estimate, OR, OR_low, OR_high) |>
   knitr::kable(digits = 3,
                caption = "Baltimore, MD: adjusted OR for solving homicides")
 
@@ -120,7 +119,7 @@ nrow(city_results)
 
 city_results |>
   arrange(OR) |>
-  select(city_state, OR, OR_low, OR_high, p.value) |>
+  select(city_state, OR, OR_low, OR_high) |>
   knitr::kable(digits = 3,
                caption = "Adjusted OR (Male vs Female) for solving homicides, by city")
 ```
@@ -166,8 +165,16 @@ distinguishable at the 5% level for those cities. For example, New York, NY
 shows a strong male–female gap (OR < 1, CI entirely below 1), Birmingham, AL
 has a CI that crosses 1 despite a point estimate below 1, and Albuquerque, NM
 has the largest point estimate (OR > 1) with a very wide CI. The wide CIs
-`may reflect` a combination of small samples and relatively few resolved
+may reflect a combination of small samples and relatively few resolved
 events in some cities, rather than sample size alone.
+
+**Note on interpretation.** These are `r nrow(city_results)` separate
+city-specific models. Differences in point estimates across cities (e.g.
+New York vs Albuquerque) should not be read as evidence that the effect of
+victim sex on the odds of resolution differs statistically across those
+cities; formally testing for such heterogeneity would require a pooled model
+with city-by-sex interactions or a multilevel model, neither of which is
+required here.
 
 ---
 
@@ -235,12 +242,37 @@ summary(boot_beta$beta_ratio)
 quantile(boot_beta$beta_ratio, probs = c(0.025, 0.5, 0.975))
 ```
 
-Both data frames have 5000 rows. All 5000 ratios are finite — this only
-means that no `prcp` coefficient was exactly zero, not that no `prcp`
-coefficient was close to zero. The summary below is informative here: the
-median and middle 50% of the ratios live on the order of hundreds, but the
-minimum and maximum are on the order of millions, which is the fingerprint
-of a near-zero denominator in some resamples.
+## Diagnostic: is the prcp coefficient near zero and sign-unstable?
+
+Before describing the distribution of beta1 / beta2 we directly check the
+denominator of that ratio, i.e. the `prcp` coefficient estimated in each
+bootstrap sample.
+
+```{r p2-prcp-diagnostic}
+prcp_diag = boot_fits |>
+  unnest(tidy) |>
+  filter(term == "prcp") |>
+  summarize(
+    minimum     = min(estimate),
+    maximum     = max(estimate),
+    n_positive  = sum(estimate > 0),
+    n_negative  = sum(estimate < 0),
+    min_abs     = min(abs(estimate)),
+    median      = median(estimate)
+  )
+
+prcp_diag |>
+  knitr::kable(digits = 6,
+               caption = "Bootstrap distribution of the prcp coefficient (denominator of beta1 / beta2)")
+```
+
+The table confirms both phenomena we need to describe the ratio's behaviour:
+the `prcp` coefficient changes sign across resamples (both `n_positive` and
+`n_negative` are non-zero) and its smallest absolute value is very close to
+zero. Dividing `tmin` by such small denominators is what produces the heavy
+tails in beta1 / beta2.
+
+## Summary of the bootstrap estimates
 
 ```{r p2-beta-summary-tbl}
 boot_beta |>
@@ -256,6 +288,13 @@ boot_beta |>
   knitr::kable(digits = 2,
                caption = "Summary of bootstrap estimates of beta1 / beta2")
 ```
+
+All 5000 ratios are finite — this only means that no `prcp` coefficient was
+exactly zero, not that no `prcp` coefficient was close to zero. The
+diagnostic table above is the informative check here: the median and middle
+50% of the ratios live on the order of hundreds, but the minimum and maximum
+are on the order of millions, which is the fingerprint of a near-zero
+denominator in some resamples.
 
 ## Distributions of the bootstrap estimates
 
@@ -292,7 +331,8 @@ The full-range plot is dominated by a few extreme ratios. To see the shape
 of the bulk of the distribution, we redraw with the x-axis restricted to the
 central 95% of the bootstrap estimates. **`coord_cartesian()` is used
 deliberately** so that the density is still estimated from all 5000 values;
-the axis limits only affect what is drawn.
+the axis limits only affect what is drawn, and no bootstrap estimates are
+removed.
 
 ```{r p2-beta-plot, fig.cap = "Bootstrap distribution of the ratio of the tmin and prcp coefficients, zoomed to the central 95% of estimates. The density is estimated from all 5000 bootstrap samples; only the x-axis is restricted."}
 beta_limits = quantile(boot_beta$beta_ratio, probs = c(0.025, 0.975))
@@ -317,13 +357,13 @@ the order of `r round(median(boot_beta$beta_ratio), 1)` and its middle 50%
 lies between `r round(quantile(boot_beta$beta_ratio, 0.25), 1)` and
 `r round(quantile(boot_beta$beta_ratio, 0.75), 1)`, but the observed minimum
 and maximum reach `r format(min(boot_beta$beta_ratio), big.mark = ",")` and
-`r format(max(boot_beta$beta_ratio), big.mark = ",")`. This is the hallmark
-of a near-zero denominator: in some bootstrap samples the estimated `prcp`
-coefficient is small enough that dividing by it produces a very large (in
-absolute value) ratio. Because the sign of the `prcp` coefficient is not
-fixed across resamples, the distribution spans both positive and negative
-values with very heavy tails. R-squared is a well-behaved, well-identified
-summary; beta1 / beta2 is a sensitive, poorly identified one.
+`r format(max(boot_beta$beta_ratio), big.mark = ",")`. The diagnostic table
+above shows that this heavy tail arises because the `prcp` coefficient — the
+denominator of the ratio — can be extremely close to zero (and changes sign
+across resamples). Dividing a well-behaved numerator by such a denominator
+produces an unstable, heavy-tailed distribution. R-squared is a
+well-behaved summary; beta1 / beta2 is a highly variable and unstable
+summary because of this near-zero denominator.
 
 ## 95% confidence intervals
 
@@ -391,11 +431,29 @@ The raw dataset has `r nrow(bw_raw)` observations and
 
 ## Proposed model
 
-Based on biological reasoning, birth weight depends on fetal growth
-(head circumference `bhead`, length `blength`), gestational age (`gaweeks`),
-and maternal factors. `babysex` is included because male and female infants
-differ in mean birth weight, and `momage` is included because maternal age
-has been associated with fetal growth. The specification is:
+Based on biological reasoning, birth weight depends on fetal growth,
+gestational age, and a set of maternal characteristics. Each predictor is
+included for a specific reason:
+
+- **Fetal growth.** `bhead` (head circumference) and `blength` (length at
+  birth) capture the physical size of the infant and are the strongest
+  biological correlates of weight.
+- **Gestational age.** `gaweeks` reflects the duration of gestation; longer
+  pregnancies produce heavier infants.
+- **Sex.** `babysex` is included because male and female infants differ in
+  mean birth weight.
+- **Maternal age.** `momage` is included because maternal age has been
+  associated with fetal growth and birth outcomes.
+- **Maternal nutritional status.** `delwt` (weight at delivery) and
+  `wtgain` (weight gain during pregnancy) proxy the mother's overall
+  nutritional reserve and how much she gained during pregnancy.
+- **Pregnancy history.** `parity` (number of prior live births) captures
+  how prior pregnancies may affect the current one.
+- **Prenatal smoking exposure.** `smoken` (cigarettes per day during
+  pregnancy) is a known risk factor for lower birth weight.
+- **Socioeconomic status.** `fincome` (family monthly income) proxies the
+  family's socioeconomic resources, which affect nutrition and prenatal
+  care.
 
 ```{r p3-model}
 main_model = lm(
@@ -430,12 +488,13 @@ bw_df |>
 **Comment.** The residual cloud is centred on zero with no strong curved
 trend, which is consistent with the main-effects specification capturing the
 dominant associations. The plot is not without problems, though: at least
-one very large positive residual (around 2,500 g) is present, the smallest
-fitted values are implausibly low (some below zero), and residual variance
-differs somewhat across the range of fitted values. These features indicate
-limits of the linear specification and outliers in the outcome that are not
-explained by the covariates. We do not remove them, and we do not claim the
-model satisfies every classical linear-model assumption.
+one observation has a very large positive residual (around 2,500 g), the
+smallest fitted values are implausibly low (some below zero), and residual
+variance differs somewhat across the range of fitted values. These features
+indicate limits of the linear specification and highlight observations with
+large prediction errors that are not explained by the covariates. We do not
+remove them, and we do not claim the model satisfies every classical
+linear-model assumption.
 
 ## Cross-validated comparison with two alternative models
 
