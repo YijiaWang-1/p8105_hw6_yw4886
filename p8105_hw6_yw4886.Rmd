@@ -1,30 +1,463 @@
 ---
-title: "p8105_hw6_yw4886"
-author: "Yijia"
-date: "2026-12-02"
-output: html_document
+title: "P8105 Homework 6"
+author: "Yijia Wang"
+output: github_document
 ---
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = TRUE)
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  echo    = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width  = 9,
+  fig.height = 6
+)
+
+library(tidyverse)
+library(broom)
+library(modelr)
+library(p8105.datasets)
+
+set.seed(1)
 ```
 
-## R Markdown
+# Problem 1 — Homicides in 50 U.S. cities
 
-This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+## Load and clean the data
 
-When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+The data are stored locally in `data/homicide-data.csv` and read using a
+relative path. Cleaning steps: construct `city_state`, create binary
+`resolved`, coerce `victim_age` to numeric (non-numeric entries such as
+`"Unknown"` become `NA` and are dropped), drop the four cities excluded in
+the prompt, keep only White or Black victims, drop `Unknown` victim sex, and
+set **Female** as the reference level of `victim_sex` so the Male-vs-Female
+contrast is reported by default.
 
-```{r cars}
-summary(cars)
+```{r p1-load}
+homicide_df = read_csv("data/homicide-data.csv") |>
+  mutate(
+    city_state = paste(city, state, sep = ", "),
+    resolved   = as.numeric(disposition == "Closed by arrest"),
+    victim_age = as.numeric(victim_age)
+  ) |>
+  filter(
+    !city_state %in% c("Dallas, TX", "Phoenix, AZ",
+                       "Kansas City, MO", "Tulsa, AL"),
+    victim_race %in% c("White", "Black"),
+    victim_sex  %in% c("Female", "Male"),
+    !is.na(victim_age)
+  ) |>
+  mutate(
+    victim_race = fct_relevel(victim_race, "White"),
+    victim_sex  = fct_relevel(victim_sex,  "Female")
+  )
+
+nrow(homicide_df)
+n_distinct(homicide_df$city_state)
+
+homicide_df |>
+  count(victim_sex) |>
+  knitr::kable(caption = "Victim sex after cleaning")
 ```
 
-## Including Plots
+After the exclusions, the data contain **`r nrow(homicide_df)`** homicide
+records across **`r n_distinct(homicide_df$city_state)`** cities.
 
-You can also embed plots, for example:
+## Baltimore, MD: single logistic regression
 
-```{r pressure, echo=FALSE}
-plot(pressure)
+```{r p1-baltimore}
+baltimore_fit = homicide_df |>
+  filter(city_state == "Baltimore, MD") |>
+  glm(resolved ~ victim_age + victim_sex + victim_race,
+      data = _, family = binomial())
+
+baltimore_tidy = baltimore_fit |>
+  broom::tidy(conf.int = TRUE) |>
+  mutate(
+    OR      = exp(estimate),
+    OR_low  = exp(conf.low),
+    OR_high = exp(conf.high)
+  )
+
+baltimore_tidy |>
+  select(term, log_OR = estimate, OR, OR_low, OR_high, p.value) |>
+  knitr::kable(digits = 3,
+               caption = "Baltimore, MD: adjusted OR for solving homicides")
+
+baltimore_male_or   = baltimore_tidy |> filter(term == "victim_sexMale") |> pull(OR)
+baltimore_male_low  = baltimore_tidy |> filter(term == "victim_sexMale") |> pull(OR_low)
+baltimore_male_high = baltimore_tidy |> filter(term == "victim_sexMale") |> pull(OR_high)
 ```
 
-Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
+In Baltimore, MD, after adjusting for victim age and race, the estimated
+**odds** of homicide resolution for **male victims are
+`r round(100 * (1 - baltimore_male_or), 0)`% lower** than for female victims
+(OR = `r round(baltimore_male_or, 3)`,
+95% CI: `r round(baltimore_male_low, 3)` – `r round(baltimore_male_high, 3)`).
+
+## All cities: tidy pipeline with `nest()` + `map()`
+
+```{r p1-all-cities}
+city_results = homicide_df |>
+  select(city_state, resolved, victim_age, victim_sex, victim_race) |>
+  nest(data = -city_state) |>
+  mutate(
+    model = map(data, \(df) glm(
+      resolved ~ victim_age + victim_sex + victim_race,
+      data = df, family = binomial()
+    )),
+    tidy = map(model, \(m) broom::tidy(m, conf.int = TRUE))
+  ) |>
+  select(-data, -model) |>
+  unnest(tidy) |>
+  filter(term == "victim_sexMale") |>
+  mutate(
+    OR      = exp(estimate),
+    OR_low  = exp(conf.low),
+    OR_high = exp(conf.high)
+  )
+
+nrow(city_results)
+
+city_results |>
+  arrange(OR) |>
+  select(city_state, OR, OR_low, OR_high, p.value) |>
+  knitr::kable(digits = 3,
+               caption = "Adjusted OR (Male vs Female) for solving homicides, by city")
+```
+
+The pipeline successfully fit a model for every city
+(`r nrow(city_results)` cities total). Among them,
+**`r sum(city_results$OR < 1)`** have a point estimate below 1.
+
+## Plot: estimated ORs and CIs by city
+
+```{r p1-plot, fig.width = 9, fig.height = 11, fig.cap = "Adjusted odds ratios for solving homicides comparing male vs female victims. Cities are ordered by estimated OR; error bars show 95% CIs. The dashed line marks OR = 1."}
+city_results |>
+  mutate(city_state = fct_reorder(city_state, OR)) |>
+  ggplot(aes(x = city_state, y = OR)) +
+  geom_point(size = 2, color = "steelblue") +
+  geom_errorbar(aes(ymin = OR_low, ymax = OR_high),
+                width = 0.2, color = "steelblue") +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "red") +
+  coord_flip() +
+  labs(
+    title    = "Adjusted OR for solving homicides: male vs female victims",
+    subtitle = "Adjusted for victim age and race; cities ordered by OR",
+    x        = "City, State",
+    y        = "Adjusted OR (95% CI)"
+  ) +
+  theme_minimal(base_size = 10)
+```
+
+**Comment.** Out of `r nrow(city_results)` cities,
+**`r sum(city_results$OR < 1)`** have an estimated OR below 1, meaning the
+odds of resolution are lower for male victims than for female victims in most
+cities. The smallest point estimate is
+`r round(min(city_results$OR), 3)` (`r city_results$city_state[which.min(city_results$OR)]`)
+and the largest is
+`r round(max(city_results$OR), 3)` (`r city_results$city_state[which.max(city_results$OR)]`).
+A number of cities — including
+`r paste(city_results$city_state[city_results$OR_low <= 1 & city_results$OR_high >= 1], collapse = ", ")`
+— have 95% CIs that cross OR = 1, so the male–female difference is not
+statistically distinguishable at the 5% level for those cities. Very wide
+CIs reflect a combination of small sample size and relatively few resolved
+events in those cities, rather than sample size alone.
+
+---
+
+# Problem 2 — Bootstrap on Central Park weather data
+
+## Load data
+
+The `weather_df` object in `p8105.datasets` contains three stations
+(`CentralPark_NY`, `Molokai_HI`, `Waterhole_WA`). The prompt asks for
+**Central Park**; filter accordingly before fitting anything.
+
+```{r p2-load}
+data("weather_df")
+
+weather_df |>
+  count(name) |>
+  knitr::kable(caption = "Weather stations in weather_df")
+
+weather_clean = weather_df |>
+  filter(name == "CentralPark_NY") |>
+  select(tmax, tmin, prcp) |>
+  drop_na()
+
+nrow(weather_clean)
+```
+
+## 5000 bootstrap replications
+
+We fit `lm(tmax ~ tmin + prcp)` on each of 5000 bootstrap samples and record
+two summaries: **R²** and **β₁ / β₂** (the ratio of the `tmin` and `prcp`
+coefficients).
+
+```{r p2-bootstrap}
+set.seed(1)
+
+boot_straps = weather_clean |>
+  modelr::bootstrap(n = 5000)
+
+boot_fits = boot_straps |>
+  mutate(
+    model  = map(strap, \(df) lm(tmax ~ tmin + prcp, data = df)),
+    glance = map(model, broom::glance),
+    tidy   = map(model, broom::tidy)
+  )
+
+# R^2 for each bootstrap sample
+boot_r2 = boot_fits |>
+  unnest(glance) |>
+  select(.id, r.squared)
+
+# beta1 / beta2 for each bootstrap sample
+boot_beta = boot_fits |>
+  unnest(tidy) |>
+  select(.id, term, estimate) |>
+  pivot_wider(names_from = term, values_from = estimate) |>
+  mutate(beta_ratio = tmin / prcp) |>
+  select(.id, beta_ratio)
+
+# sanity checks
+nrow(boot_r2)
+nrow(boot_beta)
+sum(!is.finite(boot_beta$beta_ratio))
+
+summary(boot_r2$r.squared)
+summary(boot_beta$beta_ratio)
+```
+
+Both data frames have 5000 rows, and there are
+`r sum(!is.finite(boot_beta$beta_ratio))` non-finite ratio values
+(consistent with `prcp` coefficients estimated at, or extremely close to,
+zero for some resamples).
+
+## Distributions of the bootstrap estimates
+
+```{r p2-r2-plot, fig.cap = "Bootstrap distribution of R-squared based on 5000 resamples of the Central Park weather data."}
+ggplot(boot_r2, aes(x = r.squared)) +
+  geom_density(fill = "steelblue", alpha = 0.6) +
+  labs(
+    title = "Bootstrap distribution of R\u00b2",
+    x     = "R\u00b2",
+    y     = "Density"
+  ) +
+  theme_minimal()
+```
+
+```{r p2-beta-plot, fig.cap = "Bootstrap distribution of the ratio of the tmin and prcp coefficients."}
+ggplot(boot_beta |> filter(is.finite(beta_ratio)),
+       aes(x = beta_ratio)) +
+  geom_density(fill = "darkorange", alpha = 0.6) +
+  labs(
+    title = "Bootstrap distribution of \u03b2\u2081 / \u03b2\u2082",
+    subtitle = "Ratio of the tmin and prcp coefficients",
+    x     = "\u03b2\u2081 / \u03b2\u2082",
+    y     = "Density"
+  ) +
+  theme_minimal()
+```
+
+**Interpretation.** The bootstrap distribution of R² is concentrated in a
+narrow band and is close to symmetric, which suggests the linear model
+explains a stable, large share of the variation in `tmax`. In contrast, the
+distribution of β₁ / β₂ is visibly more dispersed and is dominated by the
+behaviour of the `prcp` coefficient: since `prcp` is on a much smaller scale
+than `tmin`, its coefficient can be near zero in some bootstrap samples, and
+division by a near-zero denominator produces a heavy, asymmetric distribution
+of ratios. The two summaries therefore reflect very different sources of
+uncertainty — R² is well-behaved, whereas β₁ / β₂ is a sensitive, poorly
+identified quantity.
+
+## 95% confidence intervals
+
+```{r p2-cis}
+r2_ci    = quantile(boot_r2$r.squared,                          probs = c(0.025, 0.975), na.rm = TRUE)
+ratio_ci = quantile(boot_beta$beta_ratio[is.finite(boot_beta$beta_ratio)],
+                                                                 probs = c(0.025, 0.975), na.rm = TRUE)
+
+tibble(
+  quantity   = c("R\u00b2", "\u03b2\u2081 / \u03b2\u2082"),
+  lower_2.5  = c(r2_ci[1],    ratio_ci[1]),
+  upper_97.5 = c(r2_ci[2],    ratio_ci[2])
+) |>
+  knitr::kable(digits = 4,
+               caption = "95% bootstrap percentile confidence intervals")
+```
+
+---
+
+# Problem 3 — Modeling birth weight
+
+## Load and clean the data
+
+The data are stored locally in `data/birthweight.csv` and read using a
+relative path. First check for missingness, then convert categorical
+variables to labelled factors.
+
+```{r p3-load}
+bw_raw = read_csv("data/birthweight.csv")
+
+# Missing-data check (before any drop_na())
+colSums(is.na(bw_raw))
+sum(is.na(bw_raw))
+
+bw_df = bw_raw |>
+  mutate(
+    babysex = factor(babysex, levels = c(1, 2),
+                     labels = c("Male", "Female")),
+    frace   = factor(frace, levels = c(1, 2, 3, 4, 8, 9),
+                     labels = c("White", "Black", "Asian",
+                                "Puerto Rican", "Other", "Unknown")),
+    mrace   = factor(mrace, levels = c(1, 2, 3, 4, 8),
+                     labels = c("White", "Black", "Asian",
+                                "Puerto Rican", "Other")),
+    malform = factor(malform, levels = c(0, 1),
+                     labels = c("Absent", "Present"))
+  )
+
+# No rows are dropped because there are no missing values
+nrow(bw_raw) == nrow(bw_df)
+```
+
+The dataset has `r nrow(bw_raw)` observations and
+`r sum(is.na(bw_raw))` missing values across all variables, so `drop_na()`
+is not needed here — only the factor relabelling is applied.
+
+## Proposed model
+
+Based on biological reasoning, birth weight depends on fetal growth
+(head circumference `bhead`, length `blength`), gestational age (`gaweeks`),
+and maternal factors. `babysex` is included because male and female infants
+differ in mean birth weight, and `momage` is included because maternal age
+has been associated with fetal growth outcomes. The full specification is:
+
+```{r p3-model}
+main_model = lm(
+  bwt ~ bhead + blength + babysex + gaweeks +
+        delwt + momage + parity + smoken + wtgain + fincome,
+  data = bw_df
+)
+
+main_model |>
+  broom::tidy() |>
+  knitr::kable(digits = 3, caption = "Coefficients of the proposed model")
+```
+
+## Residuals vs fitted values
+
+```{r p3-resid, fig.cap = "Residuals vs fitted values for the proposed birth-weight model."}
+bw_df |>
+  add_predictions(main_model, var = "pred") |>
+  add_residuals(main_model,   var = "resid") |>
+  ggplot(aes(x = pred, y = resid)) +
+  geom_point(alpha = 0.3) +
+  geom_hline(yintercept = 0, color = "red", linetype = "dashed") +
+  geom_smooth(method = "loess", se = FALSE, color = "blue") +
+  labs(
+    title = "Residuals vs fitted values (proposed model)",
+    x     = "Fitted birth weight (g)",
+    y     = "Residuals (g)"
+  ) +
+  theme_minimal()
+```
+
+**Comment.** The residual cloud is centred on zero with no obvious curved
+trend, which is consistent with the main-effects specification capturing the
+dominant associations. However, the plot is not without problems: there is at
+least one very large positive residual (around 2,500 g), the smallest fitted
+values are implausibly low (below zero for some observations), and residual
+variance differs somewhat across the range of fitted values. These features
+indicate limits of the linear specification and outliers in the outcome that
+are not explained by the covariates. We do not remove them, but we do not
+claim the model satisfies every classical linear-model assumption either.
+
+## Cross-validated comparison with two alternative models
+
+```{r p3-cv}
+set.seed(1)
+
+cv_df = crossv_mc(bw_df, 100) |>
+  mutate(
+    train = map(train, as_tibble),
+    test  = map(test,  as_tibble)
+  ) |>
+  mutate(
+    mod_main   = map(train, \(df) lm(
+      bwt ~ bhead + blength + babysex + gaweeks +
+            delwt + momage + parity + smoken + wtgain + fincome,
+      data = df)),
+    mod_len_ga = map(train, \(df) lm(bwt ~ blength + gaweeks, data = df)),
+    mod_inter  = map(train, \(df) lm(bwt ~ bhead * blength * babysex,
+                                     data = df))
+  ) |>
+  mutate(
+    rmse_main   = map2_dbl(mod_main,    test, \(m, d) rmse(m, d)),
+    rmse_len_ga = map2_dbl(mod_len_ga,  test, \(m, d) rmse(m, d)),
+    rmse_inter  = map2_dbl(mod_inter,   test, \(m, d) rmse(m, d))
+  )
+
+cv_df |>
+  select(starts_with("rmse")) |>
+  pivot_longer(
+    everything(),
+    names_to     = "model",
+    values_to    = "rmse",
+    names_prefix = "rmse_"
+  ) |>
+  mutate(model = fct_inorder(model)) |>
+  ggplot(aes(x = model, y = rmse, fill = model)) +
+  geom_violin(alpha = 0.7, trim = FALSE) +
+  labs(
+    title = "Cross-validated RMSE across 100 train / test splits",
+    x     = "Candidate model",
+    y     = "RMSE (g)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+```{r p3-cv-summary}
+cv_summary = cv_df |>
+  select(starts_with("rmse")) |>
+  pivot_longer(
+    everything(),
+    names_to     = "model",
+    values_to    = "rmse",
+    names_prefix = "rmse_"
+  ) |>
+  group_by(model) |>
+  summarize(
+    mean_rmse   = mean(rmse),
+    median_rmse = median(rmse),
+    sd_rmse     = sd(rmse)
+  ) |>
+  mutate(model = case_when(
+    model == "main"   ~ "Proposed model",
+    model == "len_ga" ~ "Length + gestational age",
+    model == "inter"  ~ "Three-way interaction"
+  )) |>
+  rename(
+    Model        = model,
+    `Mean RMSE`  = mean_rmse,
+    `Median RMSE`= median_rmse,
+    `SD`         = sd_rmse
+  )
+
+cv_summary |>
+  knitr::kable(digits = 2,
+               caption = "Cross-validated RMSE summary for the three models")
+```
+
+**Conclusion.** The `blength + gaweeks` model produces the largest
+cross-validated RMSE, indicating that those two predictors alone are too
+coarse. The `bhead * blength * babysex` model has a different structural form
+— fewer main effects but many interaction terms — and its cross-validated
+RMSE is clearly higher than the proposed model. The proposed main-effects
+model has the lowest mean and median CV RMSE, and its RMSE distribution is
+also tighter across the 100 splits. The improvement over the interaction
+model is therefore reflected directly in the prediction-error comparison,
+which is the criterion this problem asks us to use.
